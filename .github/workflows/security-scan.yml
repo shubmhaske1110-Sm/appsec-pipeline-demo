@@ -1,0 +1,47 @@
+name: Security Scan
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get Juice Shop and Semgrep rules
+        run: |
+          git clone --depth 1 https://github.com/juice-shop/juice-shop.git target
+          git clone --depth 1 https://github.com/semgrep/semgrep-rules.git rules
+      - name: SAST with Semgrep
+        run: |
+          pipx install semgrep
+          semgrep scan --metrics=off --config rules/javascript --config rules/typescript --json --output sast.json target
+      - name: SCA with npm audit
+        run: |
+          cd target
+          npm audit --omit=dev --json > ../sca.json || true
+      - name: Show results
+        run: |
+          {
+            echo "## SAST findings"
+            jq -r '"Total: \(.results | length)"' sast.json
+            echo
+            echo "| Severity | Rule | File | Line |"
+            echo "|---|---|---|---|"
+            jq -r '.results | sort_by(.extra.severity) | .[] | "| \(.extra.severity) | \(.check_id | split(".") | last) | \(.path) | \(.start.line) |"' sast.json
+            echo
+            echo "## SCA findings"
+            jq -r '.metadata.vulnerabilities | "Critical: \(.critical), High: \(.high), Moderate: \(.moderate), Low: \(.low)"' sca.json
+            echo
+            echo "| Severity | Package | Fix available |"
+            echo "|---|---|---|"
+            jq -r '.vulnerabilities[] | select(.severity == "critical" or .severity == "high") | "| \(.severity) | \(.name) | \(.fixAvailable != false) |"' sca.json | sort
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Save reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: scan-reports
+          path: |
+            sast.json
+            sca.json
